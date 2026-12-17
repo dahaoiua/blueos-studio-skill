@@ -4,7 +4,7 @@
 
 在 Windows 上以命令行驱动运行中的 **BlueOS Studio** 与 **手表模拟器**，
 完成新建工程、截屏、交互注入、设备切换、应用形态与卡片切换、错误检查、UI 巡检、
-日志读取与构建打包，无需在 IDE 界面中操作。
+日志读取、构建打包与真机调试，无需在 IDE 界面中操作。
 
 本仓库同时是一个 **Agent Skill**：
 根目录的 `SKILL.md` 即技能定义，可供支持 skill 机制的 Agent 直接加载。
@@ -37,6 +37,10 @@
   （exe 路径／设备／分辨率／包名／端口／产物目录）与工作区统计。
 - **命令行构建** —— 通过 Studio 内置的 `blueos-pack` 编译器执行 debug / release 构建，
   无需打开 IDE；构建结束后直接列出 rpk 产物。
+- **真机调试** —— 经 Studio 自带的 BDB（BlueOS Debug Bridge）蓝牙直连手表：
+  列出与连接设备、扫描蓝牙手表、推送安装 rpk 包、读取真机实时日志
+  （可定时停止、按正则过滤并写入文件）。真机截图不在支持范围内，
+  画面预览请使用模拟器 `shot`。
 
 ---
 
@@ -48,7 +52,8 @@
 | 运行时 | Node.js ≥ 18 |
 | 目标环境 | BlueOS Studio 处于运行状态；目标工程已编译；模拟器已启动（新建工程不需要） |
 | 辅助程序 | `powershell.exe`、`netstat`、`tasklist`（系统自带）；可选 `pnpm` / `npm`（新建工程时装依赖用） |
-| Studio 组件 | Studio 自带 CLI、构建工具 `blueos-pack`、内置工程模板 |
+| Studio 组件 | Studio 自带 CLI、构建工具 `blueos-pack`、内置工程模板、真机调试工具 BDB |
+| 真机调试 | 手表已开启蓝牙且在电脑附近；无需手机中转 |
 
 ---
 
@@ -114,6 +119,7 @@ node "$SK/blueos-ws.js" shot other.png --port 8002
 node "$SK/blueos-build.js" build --device-type watch-square
 
 # 7) 真机调试（蓝牙手表，经 Studio 自带的 BDB 直连）
+#    仅支持装包与日志；真机截图不支持，画面预览请走上面的模拟器 shot
 node "$SK/blueos-device.js" devices                        # 列出真机与连接状态
 node "$SK/blueos-device.js" scan --seconds 6                # 扫描蓝牙设备，找手表 MAC
 node "$SK/blueos-device.js" connect 88:54:8E:EB:3B:1D       # 连接手表
@@ -225,6 +231,25 @@ node "$SK/blueos-device.js" log --seconds 30 --save device.log --filter "Error|W
 > `blueos-pack` 有时内部报错却仍以退出码 0 退出，只看退出码会得到假成功。
 > 另外它具有报错后不退出的缺陷，`build` / `release` 默认 900 秒超时兜底。
 
+### `blueos-device.js` —— 真机调试（BDB）
+
+| 命令 | 说明 |
+| --- | --- |
+| `devices [--json]` | 列出真机（蓝牙 / USB）的地址、名称与连接状态 |
+| `scan [--seconds 6] [--json]` | 扫描蓝牙设备，查找手表 MAC 地址 |
+| `connect [MAC]` | 连接蓝牙手表；省略 MAC 时取 `--serial` 或 `BLUEOS_SERIAL` |
+| `install <rpk\|目录> [--serial MAC]` | 安装 rpk 到真机；传目录时自动取最新产物（同批次有 `.rpks` 时优先 `.rpks`）；未连接时先自动连接 |
+| `log [--seconds N] [--save 文件] [--filter 正则] [--append]` | 读取真机实时日志；`--seconds` 定时停止，`--save` 写入文件，`--filter` 按正则过滤（不区分大小写），`--append` 追加写入 |
+
+通用选项：`--serial <MAC>`（省略时取唯一已连接真机）、`--bdb <exe>`（默认自动探测 Studio
+安装目录内的 `bdb.exe`）、`--studio <目录>`、`--timeout <秒>`。
+环境变量：`BLUEOS_SERIAL`、`BLUEOS_BDB`、`BLUEOS_STUDIO`。
+
+> 成功判据：安装输出中出现 `completed` 且无 `Error:` —— bdb 的退出码不可靠
+> （文件不存在等错误也可能返回 0）。BDB 本地服务地址为 `127.0.0.1:9900`。
+> **真机截图不在支持范围内**：BDB 没有真机截图命令，`bdb simulator screenshot` 仅用于
+> 模拟器；需要画面请用模拟器 `blueos-ws.js shot` / `shot --shell`。
+
 ---
 
 ## 工作原理
@@ -261,6 +286,7 @@ Studio 基于 Electron 构建，其渲染进程内运行一个 WebSocket 服务�
     ├── blueos-log.js           # 日志读取
     ├── blueos-build.js         # 构建与打包
     ├── blueos-create.js        # 新建工程（用 Studio 内置模板）
+    ├── blueos-device.js        # 真机调试（安装 rpk、读取真机日志）
     └── selftest-composite.js   # 离线自检：shot --shell 的开口裁剪是否漏缝
 ```
 
@@ -274,6 +300,7 @@ Studio 基于 Electron 构建，其渲染进程内运行一个 WebSocket 服务�
 | 设备类型 | `watch-square`（390×450）、`watch-round`（466×466） |
 | Node.js | 22.x、24.x |
 | `blueos-pack` | 1.0.12-beta.13 |
+| 真机 | iQOO WATCH GT B1D（蓝牙连接，BDB） |
 
 已验证可用的命令：`probe`、`shot`、`shot --shell`（6 机型）、
 `device`（watch-square ↔ watch-round 往返，分辨率与画面均跟随）、`tap`、`crown`、`reload`、

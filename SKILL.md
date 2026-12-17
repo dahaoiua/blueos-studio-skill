@@ -1,6 +1,6 @@
 ---
 name: blueos-studio
-description: 在 Windows 上以命令行驱动运行中的 BlueOS Studio（蓝河 Studio）与手表模拟器，提供原生截图、触摸/表冠/按键注入、设备与分辨率切换、页面跳转、应用形态与卡片（widget）预览、编译/运行错误检查、UI 元素树巡检、Mock 注入、日志读取，以及进程诊断与命令行构建打包；还能用 Studio 内置模板直接从命令行新建工程（无需打开 IDE 的「新建工程」向导）。适用于：新建 BlueOS 工程/表盘工程、截取模拟器画面、检查页面渲染效果、注入交互事件（点击／滑动／旋转表冠）、切换设备尺寸、在「应用」与「快捷卡片」之间切换并预览某张卡片、按 .autorun.json 批量逐页截图、获取编译错误与运行时报错、检查页面组件是否渲染、查阅运行日志、查询模拟器真实启动参数、脱离 IDE 执行 debug/release 构建。画面数据取自 Studio 内部 WebSocket 通道，无需抓屏，无外部依赖。
+description: 在 Windows 上以命令行驱动运行中的 BlueOS Studio（蓝河 Studio）与手表模拟器，提供原生截图、触摸/表冠/按键注入、设备与分辨率切换、页面跳转、应用形态与卡片（widget）预览、编译/运行错误检查、UI 元素树巡检、Mock 注入、日志读取，以及进程诊断与命令行构建打包；还能用 Studio 内置模板直接从命令行新建工程（无需打开 IDE 的「新建工程」向导）。适用于：新建 BlueOS 工程/表盘工程、截取模拟器画面、检查页面渲染效果、注入交互事件（点击／滑动／旋转表冠）、切换设备尺寸、在「应用」与「快捷卡片」之间切换并预览某张卡片、按 .autorun.json 批量逐页截图、获取编译错误与运行时报错、检查页面组件是否渲染、查阅运行日志、查询模拟器真实启动参数、脱离 IDE 执行 debug/release 构建；还能真机调试（经 Studio 自带的 BDB 蓝牙直连手表、安装 rpk、读取真机日志；真机截图不支持，画面预览仍走模拟器）。画面数据取自 Studio 内部 WebSocket 通道，无需抓屏，无外部依赖。
 agent_created: true
 ---
 
@@ -37,7 +37,8 @@ SK="<本仓库>/scripts"
 | 运行时 | Node.js ≥ 18（无外部依赖） |
 | 目标环境 | BlueOS Studio 处于运行状态；目标工程已编译；模拟器已启动（**仅新建工程不需要** —— 那一步是纯文件操作，Studio 关着也能用） |
 | 辅助程序 | `powershell.exe`（仅用于 JPEG → PNG 容器转换）、`netstat` 与 `tasklist`（端口及进程探测） |
-| Studio 组件 | Studio 自带 CLI（`bin/blue-os-studio.cmd`，`blueos-sim.js` 用它取模拟器真实启动参数）与构建工具 `blueos-pack`（位于 `blueos-debugger` 扩展） |
+| Studio 组件 | Studio 自带 CLI（`bin/blue-os-studio.cmd`，`blueos-sim.js` 用它取模拟器真实启动参数）、构建工具 `blueos-pack` 与真机调试工具 BDB（均位于 `blueos-debugger` 扩展；bdb.exe 在 `node_modules/@blueos/bdb/win32-*/` 下） |
+| 真机调试 | 手表开启蓝牙且在电脑附近；无需手机中转（先 `connect <MAC>` 或让 `install` / `log` 自动连接） |
 
 ---
 
@@ -98,6 +99,13 @@ node "$SK/blueos-sim.js" status
 node "$SK/blueos-build.js" build --device-type watch-square
 #    ⚠️ 不要加 --debug：它会让 blueos-pack 只编入口页、丢掉其它页面与卡片组件，
 #       而退出码照样是 0、manifest 照样产出（详见「脚本四」的产物完整性一节）
+
+# 6) 真机调试（蓝牙手表，经 Studio 自带的 BDB 直连）
+node "$SK/blueos-device.js" devices                   # 列出真机与连接状态
+node "$SK/blueos-device.js" scan --seconds 6           # 扫描蓝牙设备，找手表 MAC
+node "$SK/blueos-device.js" connect 88:54:8E:EB:3B:1D  # 连接手表
+node "$SK/blueos-device.js" install "E:/AI/myapp"      # 安装最新 rpk（文件或目录）
+node "$SK/blueos-device.js" log --seconds 30 --save device.log --filter "Error|Warn"
 ```
 
 执行前提：BlueOS Studio 已启动、模拟器已运行、目标应用已启动。
@@ -936,6 +944,43 @@ PowerShell。会跳过 `__MACOSX/`、`.DS_Store`、`._*` 这类 macOS 打包残�
 
 ---
 
+## 脚本六：`blueos-device.js` —— 真机调试（BDB）
+
+BlueOS Studio 2.2.1 内置 **BDB（BlueOS Debug Bridge）**，可经蓝牙（或 USB）直接连接手表，
+无需 Android 手机中转。脚本封装其中的设备查询、扫描、连接、安装与日志命令。
+
+BDB 随 Studio 分发，默认探测位置：
+`<Studio>/resources/app/extensions/blueos-debugger/node_modules/@blueos/bdb/win32-x64/bdb.exe`
+（可用 `--bdb <exe>` / `BLUEOS_BDB`，或用 `--studio <目录>` 指定安装目录）。
+bdb 首次执行会自动拉起本地常驻服务 `127.0.0.1:9900`。
+
+| 命令 | 说明 |
+| --- | --- |
+| `devices [--json]` | 列出真机：`Sn`（MAC）、`Type`（bluetooth/usb）、`Name`、`Connected` |
+| `scan [--seconds 6] [--json]` | 扫描蓝牙设备找手表 MAC；`--seconds` 为扫描时长 |
+| `connect [MAC]` | 连接蓝牙手表；输出含 `Connected to device` 即成功 |
+| `install <rpk\|目录> [--serial MAC] [--timeout 120]` | 安装 rpk。传目录时递归找最新 `.rpk`/`.rpks`（同批次有 `.rpks` 时优先）；未连接时先自动 `connect` |
+| `log [--serial MAC] [--seconds N] [--save 文件] [--filter 正则] [--append]` | 读取真机实时日志（`bdb -s <MAC> blog`）；`--seconds` 定时停止，`--save` 写文件（默认覆盖，`--append` 追加），`--filter` 过滤（不区分大小写） |
+
+通用选项：`--serial <MAC>`（省略时取唯一已连接真机）、`--bdb <exe>`、`--studio <目录>`、`--timeout <秒>`。
+环境变量：`BLUEOS_SERIAL`、`BLUEOS_BDB`、`BLUEOS_STUDIO`。
+
+要点：
+
+- `bdb install` 的**退出码不可靠**（文件不存在等错误也可能返回 0），脚本以输出中出现
+  `completed` 且无 `Error:` 行作为成功判据；超时或不满足判据均以退出码 1 结束。
+- 调用 bdb 时输出重定向到临时文件而非管道：bdb 拉起的常驻服务会继承 stdout/stderr 句柄，
+  用管道会让 Node 的 `spawnSync` 一直等不到 EOF 而误判超时。
+- `devices` 报 `device offline`：bdb 服务在线但手表未连接，先 `scan` 找 MAC 再 `connect`；
+  `install` / `log` 带 `--serial <MAC>` 会自动连接。
+- 日志采集收到 `Ctrl+C` 或达到 `--seconds` 会结束子进程并汇总行数；管道下游提前关闭
+  （如 `| head`）时会先结束 bdb 子进程再正常退出，不会抛 EPIPE。
+- **真机截图不在支持范围内**：BDB 没有真机截图命令（`bdb simulator screenshot` 仅用于模拟器），
+  `bdb shell` 也无可用的截图/文件输出。需要画面请用模拟器 `blueos-ws.js shot` / `shot --shell`；
+  真机效果由用户在手表上自行查看。
+
+---
+
 ## 官方文档参考
 
 | 主题 | 地址 |
@@ -1023,15 +1068,18 @@ PowerShell。会跳过 `__MACOSX/`、`.DS_Store`、`._*` 这类 macOS 打包残�
 
 ## 适用范围
 
-本 skill 的职责是**驱动运行中的 Studio 与模拟器**，包括新建工程、构建、输入注入、
-应用形态与卡片切换、截图与日志读取。
+本 skill 的职责是**驱动运行中的 Studio 与模拟器**，以及**经 Studio 自带 BDB 的真机调试**，
+包括新建工程、构建、输入注入、应用形态与卡片切换、截图与日志读取。
 
 对于 `.ux` 代码本身的问题（语法自检、`manifest.json` 配置、传感器 API 能力边界、
 渲染能力限制），属于 BlueOS 应用开发范畴，不在本 skill 范围内。
 
 ---
 
-## 真机调试（不属于本 skill，但别答错）
+## 真机调试：其他链路（手机 / 云真机）
+
+> 真机调试的主链路见上文「脚本六：`blueos-device.js`」（Studio 自带 BDB，PC 蓝牙直连手表）。
+> 下面记录不经过 BDB 的官方手机链路与云真机，供区分与排查。
 
 被问到「手表只有蓝牙，怎么调试真机」时，先纠正一个常见误解：**官方有真机调试，
 只是接口不在手表上，在手机上。**
