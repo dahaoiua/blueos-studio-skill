@@ -120,16 +120,31 @@ try {
     const dev = opt('device-type', '');
     const buildRoot = path.join(project, 'build');
     const hasManifest = (p) => fs.existsSync(path.join(p, 'manifest.json'));
-    let produced = false;
+    // ⚠️ --device-type 是「设备族」，不等于产物目录名：
+    //   --device-type watch        →  build/watch-round（或 watch-square）
+    //   --device-type watch-square →  build/watch-square
+    // 只认 build/<dev> 会把「构建成功」误报成失败（实测 2026-10-28：watch 工程
+    // 产物在 build/watch-round，脚本却断言 build/watch/manifest.json 不存在）。
+    let producedDir = '';
     if (fs.existsSync(buildRoot)) {
-      produced = dev ? hasManifest(path.join(buildRoot, dev))
-        : fs.readdirSync(buildRoot).some(d => { try { return hasManifest(path.join(buildRoot, d)); } catch (e) { return false; } });
+      if (dev && hasManifest(path.join(buildRoot, dev))) {
+        producedDir = dev;
+      } else {
+        for (const d of fs.readdirSync(buildRoot)) {
+          try {
+            if (hasManifest(path.join(buildRoot, d))) { producedDir = d; break; }
+          } catch (e) { /* 跳过无法访问的目录 */ }
+        }
+      }
     }
-    if (!produced) {
-      console.error('[ERR] blueos-pack 退出码为 0，但没有产出 build/' + (dev || '<设备>') + '/manifest.json —— 本次构建实际未成功。');
+    if (!producedDir) {
+      console.error('[ERR] blueos-pack 退出码为 0，但没有产出 build/<设备>/manifest.json —— 本次构建实际未成功。');
       console.error('      常见原因：① 依赖没装（Tailwind 模板需要 tailwindcss，可用 blueos-create.js 建工程或手动 ' +
         'pnpm install）② 工程路径含中文或空格 ③ blueos-pack 输出里通常有 BError/errorCode 字样，可重跑看完整输出。');
       process.exit(1);
+    }
+    if (dev && producedDir !== dev) {
+      console.log('[INFO] 产物目录为 build/' + producedDir + '（--device-type ' + dev + ' 会解析成具体形态名）');
     }
   }
 
