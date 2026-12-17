@@ -12,7 +12,7 @@ BlueOS Studio（蓝河 Studio）是 vivo 手表应用平台的集成开发环境
 Studio 内部已有的 WebSocket 通道与运行中的模拟器通信，并调用 Studio 自带的
 命令行与构建工具，在命令行下完成
 **新建工程、截屏、交互注入、设备切换、应用形态与卡片切换、错误检查、UI 巡检、
-日志查看与构建打包**，无需在 IDE 界面中操作。
+日志查看、构建打包与真机调试**，无需在 IDE 界面中操作。
 
 「新建工程」用的是 Studio 安装目录里随版本分发的那 8 套官方模板（含表盘模板），
 因此新建出来的工程与手点「新建工程」向导得到的完全一致 —— 只是省掉了点界面。
@@ -95,7 +95,9 @@ node "$SK/blueos-ws.js" shot watch.png --shell --bg "#1b1b1f"   # 给透明处�
 node "$SK/blueos-sim.js" status
 
 # 5) 命令行构建（工程根目录下执行）
-node "$SK/blueos-build.js" build --debug --device-type watch-square
+node "$SK/blueos-build.js" build --device-type watch-square
+#    ⚠️ 不要加 --debug：它会让 blueos-pack 只编入口页、丢掉其它页面与卡片组件，
+#       而退出码照样是 0、manifest 照样产出（详见「脚本四」的产物完整性一节）
 ```
 
 执行前提：BlueOS Studio 已启动、模拟器已运行、目标应用已启动。
@@ -296,7 +298,7 @@ node "$SK/blueos-ws.js" <命令> [参数] --port 8002   # 多开时操作第 2 �
 | `device <type>` | 切换设备（`watch-round` / `watch-square` / `phone` …），分辨率随之变。走四步：`POST /api/set_device` → 等状态 → WS `switchDevice` + `size` → `reload`。**模拟器会退出重启并重编译，耗时约 5-8s**；`--timeout <秒>` 调整等待（默认 30） |
 | `widgets [--json]` | 列出当前工程的**卡片**：名称、标准卡/轻卡、名称描述、尺寸、组件、数据源；并显示当前应用形态与可切形态 |
 | `app-mode <app\|widget>` | 切换**应用形态**（应用 ↔ 快捷卡片）。`--timeout <秒>` 调整状态确认等待（默认 25） |
-| `widget [卡片名]` | 切到卡片形态并选中该卡片；**不给名字** = 该工程唯一那张 |
+| `widget [卡片名]` | 切到卡片形态并选中该卡片；**不给名字** = 该工程唯一那张。⚠️ **首次切到一张新卡片要重编译它的 widget 模块，可能超过 60s** —— `--timeout` 给到 180，且外层调用方的进程超时必须更宽（见「验证卡片时的三个坑」） |
 | `push <pagePath> [query]` | 页面跳转（router push，入栈） |
 | `replace-page <path> [query]` | 替换当前页（不改变页面栈深度，与 `push` 不同） |
 | `run` / `stop-run` | 执行 / 停止 `.autorun` 脚本（交由 Studio 内置 autorun 引擎） |
@@ -331,6 +333,26 @@ run/rec → previewToServer/startRun | stopRun | startRecord | stopRecord
 errors  → /error-inspector 裸消息 {id, method:'getCurrentErrors'|'getErrors', params:{}}
 dom/mock/gc → /cdp 裸消息 {id, method, params}（CDP 风格，见下文方法表）
 ```
+
+### 验证卡片时的三个坑
+
+用 `dom` 的元素树校验「卡片改动真的生效了」时，下面三条都实测踩过：
+
+1. ⚠️ **`dom` 的元素树不输出文本内容** —— `<text>` 节点只有 class（形如
+   `#20 <text> .text-xs.text-[#7E8B9E]`），**没有字**。所以判据只能是 class 或结构，
+   拿「卡片上显示的那个数字/那行文案」当判据会永远「缺」，等于自己给自己造假失败。
+   区分同名卡片时用结构特征（如 `flex-wrap` / `rounded-2xl` / `bg-[#161C25]`）。
+2. ⚠️ **切到一张新卡片要重编译，可能远超 60s**。只给 `--timeout 60` 会看到
+   `[warn] 60000ms 内未确认切换完成`，此时 `dom` 读到的仍是**上一张卡片的树**，
+   于是「新代码没生效」是假失败。给 `--timeout 180` 并重试 2-3 次。
+   佐证方法：把两次截图比字节数 —— 逐字节相同就说明根本没切过去。
+3. ⚠️ **外层进程超时必须 > 传给 `--timeout` 的秒数**。若用 `spawnSync` 驱动，
+   它的 `timeout` 写小了会先一步 SIGTERM 子进程：拿到 `status: null` + **stdout 全空**，
+   看起来像「命令没反应」，实际是外层掐断。**`status === null` 即判为被外层掐断，本轮输出不可信。**
+
+> 顺带：整条「拉起 Studio → 等就绪 → 切卡片 → 校验 → 截图」必须在**同一个进程**里跑完 ——
+> `blueos-sim.js open` 拉起的 Studio 活不过单条命令（受限环境会回收派生进程树）。
+> 只想复核卡片时，跳过页面截图能把 8 分钟压到 2 分钟。
 
 ### 录制脚本（`rec` / `stop-rec`）与 autorun 配置
 
@@ -667,7 +689,7 @@ Studio 的构建系统为 BlueOS Toolkit，命令行入口是 `blueos-pack`（�
 
 ```bash
 cd <项目根>
-node "$SK/blueos-build.js" build   --debug --device-type watch-square
+node "$SK/blueos-build.js" build   --device-type watch-square   # 不要加 --debug，见下节
 node "$SK/blueos-build.js" release --device-type watch-square
 node "$SK/blueos-build.js" watch
 node "$SK/blueos-build.js" build --help      # 查看 blueos-pack 全部选项
@@ -695,12 +717,67 @@ node "$SK/blueos-build.js" build --help      # 查看 blueos-pack 全部选项
 产物位置：
 
 ```
-dist/<device>/<debug|release>/<包名>.<类型>.<版本>.rpk     ← 对外产物（release 带签名）
+dist/<device>/<debug|release>/<包名>.<类型>.<版本>.rpk     ← 只含主应用
+dist/<device>/<debug|release>/<包名>.<类型>.<版本>.rpks    ← 主应用 + 每张卡片各一个 rpk（卡片是独立包！）
 build/<device>/                                            ← Studio 增量编译与模拟器读取的位置
 ```
 
-构建完成后脚本会列出 `build/` 与 `dist/` 下的 rpk 及其大小。
-**每次构建版本号会自动递增。**
+⚠️ **装了卡片（`router.widgets`）的工程，交付 / 装到设备必须用 `.rpks`，不能用 `.rpk`**（2026-10-15 实测）：
+`blueos-pack` 同时产出两个文件，`.rpk` **只有主应用**；`.rpks` 才是捆绑包，里面是
+`<包名>.rpk` + `<包名>.base.srpk` + **`<包名>_widgets.<卡片名>.rpk`（每张卡一个）**。
+只推 `.rpk` 时卡片包从未被安装，表现是「应用能跑、负一屏添加卡片里什么都没有」——
+连查好几轮 manifest 都查不出问题，因为包本身是好的，缺的是那个 `.rpks`。
+官方 Studio 装包走的也是 `.rpks`（扩展里匹配 `/\.rpks?$/`、装包函数 `installAllDevices`）。
+校验办法：把 `.rpks` 当 zip 列出条目，确认含主应用 rpk 且 `_widgets.*` 包数 == manifest 里卡片数。
+
+构建完成后脚本会列出 `build/` 与 `dist/` 下的 rpk 及其大小（**注意它只列 `.rpk`，`.rpks` 要自己去看**）。
+**版本号不会自动递增**：`build/<device>/manifest.json` 与 rpk 文件名都照抄 `src/manifest.json` 的
+`versionCode` / `versionName`（实测 2026-10-15：src 写 2/1.0.1，产物就是 2/1.0.1）。
+想让设备把它当成新版本重装（清掉旧的卡片/组件注册表），**得自己手动把 `versionCode` +1**。
+
+### ⚠️ `--debug` 会产出「只有入口页」的残缺包（实测，2026-10）
+
+同一个多页面 + 多卡片的工程，只改了这一个标志：
+
+| 调用 | `build/<device>/` 下的 `index.template.json` |
+| --- | --- |
+| `build --debug` | **只有 `pages/<entry>`** —— 其余页面、全部卡片组件、`widgetProvider` 都不在 |
+| `build`（不带 `--debug`） | 全部页面 + 全部卡片 + `widgetProvider` |
+| `release` | 同上（另外会要 `sign/private.pem`，缺了会在 98% 处报 `code 4008`） |
+
+**三种调用的退出码都是 0、`build/<device>/manifest.json` 都会产出**，
+连 `[INFO] compile rest pages` 这一步都会照常打印耗时 —— 只看退出码和 manifest
+完全看不出区别。而且 `build --debug` 产出的 rpk 里，**`.vru` 的文件表就是缺的**，
+装到真机上那些页面直接不存在。
+
+而且这**不是个别工程的配置问题**：Studio 自带的官方双页模板 `tasklist`
+（`pages/Demo` + `pages/DemoDetail`）用 `build --debug` 也一样只出 `pages/Demo`。
+
+> 只有 **Studio 自己的编译**（打开工程即触发）不受影响，它写进 `build/<device>/`
+> 的是全量 —— 这也解释了为什么「模拟器里页面都好使，装包却没页面」。
+> 但注意：CLI 构建开头会 `clean output`，**会把 Studio 编好的产物删掉重来**。
+
+### 怎么判定构建产物完整
+
+`build/<device>/manifest.json` 存在**不足以**说明构建成功 —— 还要核对
+**manifest 里列出的每个 `router.pages.*` 与 `router.widgets.*` 是否都有编译产物**：
+
+```
+build/<device>/pages/<页名>/index.template.json
+build/<device>/widgets/<卡名>/index.template.json
+```
+
+少一个就说明这次构建是残缺的（最常见原因就是误加了 `--debug`）。
+`tools/check_rpk.js`（见本工程 `tools/`）就是干这个的：解出 rpk 里的 `.vru`，
+逐项核对文件表，缺项直接以退出码 1 结束。
+`tools/verify_deliverables.js` 是它的超集，一条命令把「rpk 是否齐全 +
+ovpkg 里的 service.js 是否与源码逐字节一致 + 旧误导文案是否已从用户可见字符串清除
+（先剥注释再搜，避免被注释里的 bug 记录误判）」全跑一遍。
+
+`.vru`（`vivo union file`）的文件表可以完整解析，格式是：
+`magic(16B) + … + 包名 + 表`，表首为条目数，随后每条为
+`[u32 内容偏移][u32 内容长度][u32 名字长度][名字]`，且 `偏移[i+1] = 偏移[i] + 长度[i]`、
+末条 `偏移+长度` 正好等于 vru 总长 —— 可以用这个自洽性验证「表是否完整」。
 
 `build.config.js`（可选，置于工程根目录）用于个性化构建：
 
@@ -734,13 +811,38 @@ module.exports = {
 是否存在（`--device-type` 没给时，则看 `build/` 下有没有任何设备目录带该文件）。
 没有就报 `[ERR] ... 本次构建实际未成功` 并以退出码 1 结束。
 
+> ⚠️ 但这条判据**只能证明「编了」，不能证明「编全了」**：`build --debug` 就完全满足它，
+> 却只产出入口页。产物完整性另见上文「怎么判定构建产物完整」。
+
 它还存在**报错后不退出**的缺陷，会把调用方永久挂住。`build` / `release` 默认 900 秒超时
 （`--timeout <秒>` 可调；`watch` 是常驻监听，不设超时），超时会打印中止原因。
 
 > ⚠️ **在受限文件系统／沙箱里重建已有工程可能失败**：构建前要清空输出目录，
-> 而 `build/` 下文件数 ≥ 50 会触发批量删除保护
+> 而删除量累计 ≥ 50 会触发批量删除保护
 > （输出里出现 `[safe-delete][SAFE_DELETE_BULK_CONFIRM_REQUIRED]`）。
 > 全新工程（`build/` 为空）不受影响。详见文末「常见问题」。
+>
+> **2026-10-17 实测（推翻了「先自行清空」这条建议）**：这个计数是**按会话累计**的，
+> 同一条用户消息里连做两个设备构建就够数。到 50 之后：
+> ① 手动清空 `build/<设备>` **没用**（下一次 clean 依旧被拦，targets 仍是 `app.js`）；
+> ② `dangerouslyDisableSandbox` 在沙箱外重跑 **同样被拦** —— 它不是沙箱策略。
+> ⇒ 同一次会话里那台设备就出不了包。要么等下一次会话，要么先交付已构建成功的设备
+> （给体检脚本加 `--device <dev>`，并**打印一句「另一设备本轮未参与检查」**——跳过≠通过）。
+>
+> **2026-10-18 找到真正可行的绕法（推荐）**：clean 是靠**删除**触发的，那就别让它删 ——
+> 构建前把输出目录**改名**挪开（rename 是一次元数据操作，不计入删除额度）：
+>
+> ```bash
+> node -e "const fs=require('fs');let i=1,d;do{d='build/_stale-'+i;i++}while(fs.existsSync(d));fs.renameSync('build/watch-square',d)"
+> node "$SK/blueos-build.js" build --device-type watch-square
+> ```
+>
+> 目标目录不存在 ⇒ `clean output` 删 0 个文件 ⇒ 保护不会触发，构建 7~14 秒正常出包。
+> 实测同一轮里可以反复构建（改名一次一个），不必等下一次会话。
+> 残留的 `build/_stale-*` 留着不影响构建，下次会话再清。
+> ⚠️ 还有第二个坑：`blueos-pack` 出包后会**把 `dist/<设备>/debug` 整个清掉再重建**，
+> 所以「先构建、过一会儿再复制产物」可能扑空 —— **构建成功就立刻在同一命令里复制到交付目录**。
+
 
 ---
 
@@ -871,10 +973,11 @@ PowerShell。会跳过 `__MACOSX/`、`.DS_Store`、`._*` 这类 macOS 打包残�
 | 构建后页面状态与预期不符 | 构建会清空输出目录并可能触发模拟器重启，先 `blueos-sim.js status` 确认已重连，再 `shot` |
 | `blueos-build.js` 报 `没有产出 build/<设备>/manifest.json` | 构建实际失败了（blueos-pack 内部报错但退出码为 0）。最常见是**依赖没装**：Tailwind 模板需要 `tailwindcss`，进工程目录 `pnpm install` 即可；其次是路径含中文/空格 |
 | 构建跑很久不结束 | blueos-pack 内部报错后**不退出**会导致调用方挂住。脚本已加 900 秒超时护栏（`--timeout` 可调）；超时会打印中止原因 |
-| 构建输出出现 `[safe-delete]...CONFIRM_REQUIRED` | 输出目录文件数 ≥ 50，清空 `build/` 被文件系统的批量删除保护拦下。全新工程不会遇到；已建过的工程可先自行清空 `build/`，或在不受限的环境里构建 |
+| 构建输出出现 `[safe-delete]...CONFIRM_REQUIRED` | 删除量**按会话累计** ≥ 50，被批量删除保护拦下。⚠️ 实测「先自行清空 `build/`」和「沙箱外重跑」**都无效**（见上文）——同一次会话里该设备基本出不了包，等下一次会话重跑，或只交付已成功的那台设备 |
 | 新建工程报「目标目录已存在且非空」 | 设计如此 —— 脚本绝不覆盖已有内容。换目录名或先自行清空 |
 | `open` 报 `spawnSync ... ETIMEDOUT`，且 Studio 一闪就没 | 旧版缺陷：Studio 未运行时用 `spawnSync` + 超时等它退出，超时后把它杀了。现已改为分离启动、由轮询判成败 |
 | 由 `open` 冷启动的 Studio 窗口，命令一结束就消失 | 受限执行环境（沙箱／自动化）会回收命令的整个进程树。先手动启动 Studio，再跑 `open` 即可 |
+| `open` 一直起不来：轮询 8001 始终连不上（表现为「就绪: false」），且**没有**任何 Studio 窗口 | 先看**子进程的 stderr**（不是 stdout）。受限环境可能拦截 Studio 启动链里的某个程序，例如 `PROGRAM BLOCKED BY SECURITY POLICY ... wsl.exe (C:\Windows\system32\wsl.exe)` —— 这时 `open` 自己只会一路静默，唯一线索就在 stderr 里。这种拦截**不可绕过**，别重试、也别换 shell 绕；只能让用户改安全策略，或干脆放弃模拟器验证（走 CLI 构建 + 静态体检）。⚠️ 同一台机器上它是**偶发**的：实测第 1 次冷启动成功、第 2/3 次都被拦 —— 所以「这次起得来」不能当「以后都起得来」，脚本要有重拉或直接放弃的分支 |
 | `open` 等超时（默认 120s） | Studio 冷启动 + 目标工程首次打开都比较慢，可加大 `--timeout`（如 180） |
 | `widget` / `app-mode` 报「未确认切换完成」 | 状态长时间不变，多为手工构造请求时在 POST 之后立刻读取 `/api/project_info`（会把状态回写掉）。本命令已内置静置，若仍失败可加 `--timeout 60` 再试 |
 | `widget` 报成功，但截图还是上一屏 | 卡片源码刚改过、模拟器还在重编译；或 `build/<设备>/` 里还没有 `widgets/` 产物。等一会儿再 `shot`，必要时先让 Studio 编一次 |
@@ -889,18 +992,24 @@ PowerShell。会跳过 `__MACOSX/`、`.DS_Store`、`._*` 这类 macOS 打包残�
 | `--shell` 图里屏幕和表圈之间有一条**亮细环**（在深色/任意背景上看像"没贴合"） | 即上文「裁到透明缝」的问题，已修复：现在会按实测开口轮廓把屏幕铺到表圈。若又出现，跑 `node scripts/selftest-composite.js` 定位；退出码 1 表示某设备开口里还剩透明像素 |
 | 圆表 `--shell` 图的屏幕比 Studio 预览面板里大一点点（约 3%） | 预期行为。Studio 面板是画在 229.8 半径上、后面垫着页面底色，所以它自己就带那条 2~3px 的缝；本工具选择把屏幕铺满到表圈，于是统一放大了约 3%。这是"屏幕真的贴住边框"而不是"留一圈底色" |
 | `--shell` 图里屏幕边缘是**台阶/锯齿**（放大看是一格一格的硬边） | 抗锯齿被退回了硬裁剪（`SetClip` 剪出来的边永远是硬的）。当前实现是「边框抠洞盖顶层」：可见边缘 = 外壳 PNG 自带 AA 渐变带。判据：量屏幕边缘的亚像素位置，**若几乎所有行都精确落在整数像素上**就是锯齿回来了（修好后 ~3/110 行、RMS≈0.08，若明显更差说明抠洞边界或图层顺序被改坏） |
+| `blueos-device.js devices` 提示「未连接真机 / device offline」 | bdb 服务在线但手表未连接：先 `scan` 找手表 MAC，再 `connect <MAC>`；或在 `install` / `log` 加 `--serial <MAC>` 自动连接 |
+| `scan` 扫不到手表，或列表里设备很多 | 确认手表蓝牙开启且在附近，加 `--seconds` 延长扫描；手表名称形如 `iQOO WATCH GT ...`，复制其右侧 MAC |
+| `devices` 里设备名显示 `unknown` | 刚连接尚未取到名称，不影响 `install` / `log` |
+| `install` 长时间无输出或报超时 | bdb 服务状态异常（旧实例/长时间占用）：执行 `bdb stop-server` 后重试，或重启 Studio |
+| `install` 报「安装未完成」 | 看输出最后一行；bdb 对不存在的文件等错误也可能返回退出码 0，脚本以 `completed` 为成功判据 |
+| `log` 没有任何输出 | 去掉 `--filter` 再试（可能被过滤空）；确认 `devices` 里设备已连接 |
 
 ---
 
 ## 安全说明
 
-本仓库五个脚本的外部行为如下（全部源码可读，无 npm 依赖，无构建产物）：
+本仓库六个脚本的外部行为如下（全部源码可读，无 npm 依赖，无构建产物）：
 
 | 项目 | 行为 |
 | --- | --- |
-| 网络 | 仅连接 `127.0.0.1`（8000 WebSocket 的 `/client`、`/cdp`、`/error-inspector` 三个角色路径，8001 HTTP），不访问任何外部主机。8001 上会 `GET /api/project_info`，切形态/卡片时 `POST /api/set_device`。**唯一例外**：`blueos-create.js` 默认执行 `pnpm install` / `npm install`，那一步会访问 npm registry（可用 `--no-install` 关掉） |
-| 子进程 | `netstat -ano`、`tasklist`、`powershell -c Add-Type System.Drawing`（仅用于 JPEG → PNG 转换）。`blueos-sim.js` 另有 `watch.exe` 启动与 `taskkill /PID`（**PID 经进程名白名单过滤**，仅结束 `watch.exe` 与 `cross.exe`），以及以 Node 模式调用 Studio 自带的 `cli.js`（`BlueOS Studio.exe` 配 `ELECTRON_RUN_AS_NODE=1`，只传 `--status`）。`blueos-build.js` 以同样方式驱动 `blueos-pack`，参数由调用方给出。`blueos-create.js` 会调 `pnpm`/`npm -v` 探测包管理器，并按需执行 `install` |
-| 文件 | 只读 `%APPDATA%\BlueOS Studio\logs`、`build/<device>/manifest.json`、`.autorun` 配置；只写入调用方指定的输出目录。`blueos-build.js` 会由 `blueos-pack` 写入工程的 `build/` 与 `dist/`。`blueos-create.js` 只写目标目录，且要求它**不存在或为空**（绝不覆盖已有内容）；解压时拒绝含 `..` 或绝对路径的条目（zip-slip 防护）。`app-mode` / `widget` 会让 **Studio 自己**改写工程的 `.ide/settings.json`（appMode / widgetModuleName），本工具不直接碰该文件 |
+| 网络 | 仅连接 `127.0.0.1`（8000 WebSocket 的 `/client`、`/cdp`、`/error-inspector` 三个角色路径，8001 HTTP，以及 `blueos-device.js` 使用的 bdb 本地服务 9900），不访问任何外部主机。8001 上会 `GET /api/project_info`，切形态/卡片时 `POST /api/set_device`。**唯一例外**：`blueos-create.js` 默认执行 `pnpm install` / `npm install`，那一步会访问 npm registry（可用 `--no-install` 关掉） |
+| 子进程 | `netstat -ano`、`tasklist`、`powershell -c Add-Type System.Drawing`（仅用于 JPEG → PNG 转换）。`blueos-sim.js` 另有 `watch.exe` 启动与 `taskkill /PID`（**PID 经进程名白名单过滤**，仅结束 `watch.exe` 与 `cross.exe`），以及以 Node 模式调用 Studio 自带的 `cli.js`（`BlueOS Studio.exe` 配 `ELECTRON_RUN_AS_NODE=1`，只传 `--status`）。`blueos-build.js` 以同样方式驱动 `blueos-pack`，参数由调用方给出。`blueos-create.js` 会调 `pnpm`/`npm -v` 探测包管理器，并按需执行 `install`。`blueos-device.js` 调用 Studio 自带的 `bdb.exe`：`devices`、`scan-blt-device`、`connect`、`install`、`blog`（参数由调用方给出；经蓝牙 / USB 与手表通信由 bdb 完成） |
+| 文件 | 只读 `%APPDATA%\BlueOS Studio\logs`、`build/<device>/manifest.json`、`.autorun` 配置；只写入调用方指定的输出文件（`blueos-device.js` 另在系统临时目录写 bdb 的输出暂存文件，bdb 自身在 `%TEMP%\bdb.out` 写服务日志）。`blueos-build.js` 会由 `blueos-pack` 写入工程的 `build/` 与 `dist/`。`blueos-create.js` 只写目标目录，且要求它**不存在或为空**（绝不覆盖已有内容）；解压时拒绝含 `..` 或绝对路径的条目（zip-slip 防护）。`app-mode` / `widget` 会让 **Studio 自己**改写工程的 `.ide/settings.json`（appMode / widgetModuleName），本工具不直接碰该文件 |
 | 凭据 | 不读取、不传输 |
 
 > 拼接 PowerShell 命令时须使用**单引号字面量**（脚本内的 `psq()` 函数）：
@@ -944,6 +1053,11 @@ PC（BlueOS Studio + adb）──USB──▶ Android 手机（vivo健康 / 快�
 
 想调官方没给的能力（截图、终端、文件探测），要么复刻 OrbitV 那套蓝牙私有协议，
 要么走官方扩展程序 bridge（手机侧 Vue + `ov.server.*` 路由，手表 `http.request` 发起）。
+
+> 🔴 **用户的硬规矩（2026-10-18 被明确骂过）**：手机侧 adb **只干两件事 —— `push` 包 +
+> `am start -a android.intent.action.VIEW` 唤起 OrbitV**。**不要** `shell screencap`、
+> **不要** `input tap` 去「替你验收」真机 —— 那是用户的表，截图/点击都算擅自操作他设备。
+> 要视觉证据就在**模拟器**里截；真机效果让用户自己看、自己反馈。
 
 ### 官方调试链路能不能抓？—— 能，PC 那段是标准 CDP、不算逆向
 

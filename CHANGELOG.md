@@ -9,6 +9,12 @@
 
 ### 新增
 
+- **真机调试脚本 `scripts/blueos-device.js`**：调用 Studio 自带的 BDB（BlueOS Debug Bridge），
+  经蓝牙或 USB 直连手表，提供 `devices`（设备列表）、`scan`（扫描蓝牙）、`connect`（连接）、
+  `install`（安装 rpk / rpks；传目录时自动取最新产物）、`log`（真机实时日志，支持
+  `--seconds` 定时停止、`--save` 落盘、`--append`、`--filter` 正则过滤）。
+  参数支持 `--serial`（省略时取唯一已连接真机，指定 MAC 未连接时自动连接）、`--bdb`、`--studio`。
+  安装以输出中的 `completed` 作为成功判据（bdb 退出码不可靠）。
 - **外壳素材收录入仓库**：6 张设备外观 PNG 放入 `assets/shell/`，不再依赖 Studio 的
   安装路径；逐文件解析，缺失时回退 Studio 安装目录。另附 `assets/shell/README.md`
   说明素材来源与许可。

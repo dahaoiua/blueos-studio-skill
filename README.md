@@ -111,7 +111,14 @@ node "$SK/blueos-sim.js" open "E:/path/to/another-project"
 node "$SK/blueos-ws.js" shot other.png --port 8002
 
 # 6) 命令行构建（在工程根目录执行）
-node "$SK/blueos-build.js" build --debug --device-type watch-square
+node "$SK/blueos-build.js" build --device-type watch-square
+
+# 7) 真机调试（蓝牙手表，经 Studio 自带的 BDB 直连）
+node "$SK/blueos-device.js" devices                        # 列出真机与连接状态
+node "$SK/blueos-device.js" scan --seconds 6                # 扫描蓝牙设备，找手表 MAC
+node "$SK/blueos-device.js" connect 88:54:8E:EB:3B:1D       # 连接手表
+node "$SK/blueos-device.js" install "E:/AI/myapp"           # 安装最新 rpk（给 --serial 可在未连接时自动连接）
+node "$SK/blueos-device.js" log --seconds 30 --save device.log --filter "Error|Warn"
 ```
 
 `probe` 的正常输出示例：
@@ -273,7 +280,8 @@ Studio 基于 Electron 构建，其渲染进程内运行一个 WebSocket 服务�
 `push`、`replace-page`、`rec`+`stop-rec` 录制回放闭环、`pages`、`errors`、`dom`、
 `mock`、`gc`、`widgets`、`app-mode`、`widget`、`blueos-sim` 的 `status` / `sim-args` /
 `start` / `stop` / `open`、`blueos-ws` 的 `--port` 多窗口定向、`blueos-log` 的全部子命令、
-`blueos-build` 的 `build`、`blueos-create` 的 `templates` / `create`（8 套模板均可直接构建出 rpk）。
+`blueos-build` 的 `build`、`blueos-create` 的 `templates` / `create`（8 套模板均可直接构建出 rpk）、
+`blueos-device` 的 `devices` / `scan` / `connect` / `install`（.rpk）/ `log`（含 `--save`、`--filter`、`--append`）。
 
 ---
 
